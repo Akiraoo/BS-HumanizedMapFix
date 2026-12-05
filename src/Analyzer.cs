@@ -17,7 +17,10 @@ namespace MapFix
         public float TurnGap = 0.2f;       // Acc: 轉 90° 間隔不到這麼多秒也算
         public float TechResetGap = 0.6f;  // Tech: 代價超過 "同方向、間隔這麼多秒" 才算 (BotPlay 的 TransitionCost)
         public float StrainMin = 30f;      // 動作要超出 p99 這麼多度才算吃力 (真人 Payphone 每刀中位數 0°, p90 17°)
-        public bool Parity = true, Strain = true;
+        public float VisionWindow = 0.4f; // 擋視線: 中間的方塊後面這麼多秒內來的方塊會被擋到
+        public float VisionNps = 4f;       // 前後 1 秒雙手加起來每秒至少這麼多個方塊才算密 (簡單、稀疏的段落不管)
+        public int VisionHard = 3;         // 或是一次擋到這麼多個方塊
+        public bool Parity = true, Strain = true, Vision = true;
     }
 
     static class Analyzer
@@ -37,6 +40,7 @@ namespace MapFix
             {
                 if (o.Parity) ParityPass(doc, o, r, touched);
                 if (o.Strain) StrainPass(doc, o, r, touched);
+                if (o.Vision) VisionPass(doc, o, r, touched);
 
                 // 全部修正套上之後的復位 (吃力的修正也可能順便解掉復位)
                 foreach (bool left in new[] { true, false }) r.resetsAfter += Parity.Resets(doc, left, o).Count;
@@ -49,17 +53,18 @@ namespace MapFix
             }
             finally
             {
-                foreach (var n in doc.notes) Cur(n, n.d);   // 記憶體裡的生成器方塊還原成原譜
+                foreach (var n in doc.notes) { Cur(n, n.d); Move(n, n.x, n.y); }   // 記憶體裡的生成器方塊還原成原譜
             }
             r.issues = r.issues.OrderBy(i => i.note.time).ToList();
             r.fixes = r.fixes.OrderBy(f => f.time).ToList();
             for (int i = 0; i < r.fixes.Count; i++) r.fixes[i].id = i + 1;
-            r.log.Add($"復位 {r.resetsBefore} -> {r.resetsAfter}   吃力的刀 {r.strainBefore} -> {r.strainAfter}   修正 {r.fixes.Count} 組");
+            r.log.Add($"復位 {r.resetsBefore} -> {r.resetsAfter}   吃力的刀 {r.strainBefore} -> {r.strainAfter}   擋視線 {r.visionBefore} -> {r.visionAfter}   修正 {r.fixes.Count} 組");
             return r;
         }
 
         static void Cur(RawNote n, int d) => n.nd.cutDirection = (NoteCutDirection)d;
         static int CurD(RawNote n) => (int)n.nd.cutDirection;
+        static void Move(RawNote n, int x, int y) { n.nd.lineIndex = x; n.nd.noteLineLayer = (NoteLineLayer)y; }
         static string Hand(bool left) => left ? "左手" : "右手";
 
         // ---------------- 復位 ----------------
@@ -301,6 +306,180 @@ namespace MapFix
         static float AccPenalty(int d) => d <= 1 ? 0f : d <= 3 ? 15f : 8f;
 
         static string Fmt(float excess) => excess > 0 ? $"超出 {excess:F0}°" : $"還差 {-excess:F0}° 到極限";
+
+        // ---------------- 擋視線 ----------------
+
+        static string Cell(int x, int y) => (y == 0 ? "下排" : y == 1 ? "中排" : "上排") + $"第 {x + 1} 格";
+
+        static bool Center(NoteData n) => (n.lineIndex == 1 || n.lineIndex == 2) && (int)n.noteLineLayer == 1;
+
+        /// <summary>中間兩格 (中排) 的方塊擋到後面 VisionWindow 秒內來的方塊 (同一刀的疊塊 / 滑塊不算). 只看密的段落</summary>
+        static List<(RawNote note, List<NoteData> blocked, float nps)> VisionBlocks(EditorMap doc, Options o)
+        {
+            var res = new List<(RawNote, List<NoteData>, float)>();
+            var all = doc.map.notes;
+            foreach (var n in doc.notes)
+            {
+                if (!Center(n.nd)) continue;
+                float t = n.time;
+                // 同一刀: 同一手、間隔很短的方塊 (疊塊 / 滑塊 / 鏈條) 不算被擋
+                var blocked = all.Where(b => b.time > t + 0.03f && b.time <= t + o.VisionWindow &&
+                                             !(b.colorType == n.nd.colorType && SameStroke(doc, n, b))).ToList();
+                if (blocked.Count == 0) continue;
+                float nps = all.Count(b => Math.Abs(b.time - t) <= 1f) / 2f;
+                if (nps < o.VisionNps && blocked.Count < o.VisionHard) continue;
+                res.Add((n, blocked, nps));
+            }
+            return res;
+        }
+
+        static readonly Dictionary<RawNote, Stroke> strokeOf = new Dictionary<RawNote, Stroke>();
+        static bool SameStroke(EditorMap doc, RawNote n, NoteData b) =>
+            strokeOf.TryGetValue(n, out var st) && b.time >= st.t0 - 1e-4f && b.time <= st.t1 + 1e-4f;
+
+        static void VisionPass(EditorMap doc, Options o, Result r, HashSet<RawNote> touched)
+        {
+            var S = new Dictionary<bool, List<Stroke>> { [true] = Parity.Strokes(doc, true), [false] = Parity.Strokes(doc, false) };
+            strokeOf.Clear();
+            foreach (var st in S[true].Concat(S[false])) foreach (var n in st.notes) strokeOf[n] = st;
+
+            var found = VisionBlocks(doc, o);
+            r.visionBefore = found.Count;
+            var strain = new Strain(doc.map);
+            foreach (var (n, blocked, nps) in found)
+            {
+                strokeOf.TryGetValue(n, out var st);
+                var shown = new List<Stroke>();
+                if (st != null) shown.Add(st);
+                foreach (var b in blocked)
+                    if (doc.byNd.TryGetValue(b, out var rb) && strokeOf.TryGetValue(rb, out var sb) && !shown.Contains(sb)) shown.Add(sb);
+                var issue = new Issue
+                {
+                    kind = IssueKind.Vision, note = n, value = nps, strokes = shown.Take(4).ToList(),
+                    detail = $"{Hand(n.left)}的方塊在中間, 擋到後面 {blocked.Count} 個方塊 (這段每秒 {nps:F1} 個)",
+                };
+                r.issues.Add(issue);
+                if (n.locked != null) { issue.note2 = $"{n.locked}, 不自動改"; continue; }
+                if (st == null || st.notes.Count > 1) { issue.note2 = "疊塊 / 滑塊, 整組要一起移, 不自動改"; continue; }
+                if (touched.Contains(n)) { issue.note2 = "這一刀已在其他修正裡改過"; continue; }
+
+                var fix = TryMove(doc, strain, o, n, out string why);
+                if (fix == null) { issue.note2 = why; continue; }
+                fix.strokes = issue.strokes.ToList();
+                touched.Add(n);
+                r.fixes.Add(fix);
+                issue.fix = fix;
+            }
+            strokeOf.Clear();
+            r.visionAfter = VisionBlocks(doc, o).Count;
+        }
+
+        const int PatternNotes = 7;        // 擋視線: 看前後各這麼多個同一手的方塊決定放哪
+
+        /// <summary>
+        /// 這一手前後各 PatternNotes 個方塊 (不含同一刀、不含也在中間擋視線的) 的位置和方向.
+        /// 方向越接近這個方塊的權重越大 (同向 1, 差 45° 0.6, 差 90° 0.25, 其他 0.1, 點塊 0.4), 越近的也越重.
+        /// </summary>
+        static List<(int x, int y, float w)> Pattern(EditorMap doc, RawNote n)
+        {
+            var hand = doc.map.notes.Where(b => b.colorType == n.nd.colorType && !ReferenceEquals(b, n.nd) && !Center(b) &&
+                                                 Math.Abs(b.time - n.time) > 0.03f).ToList();
+            var before = hand.Where(b => b.time < n.time).OrderByDescending(b => b.time).Take(PatternNotes);
+            var after = hand.Where(b => b.time > n.time).OrderBy(b => b.time).Take(PatternNotes);
+            float myA = Dirs.AngleOf(CurD(n), 0f);
+            var res = new List<(int, int, float)>();
+            foreach (var (b, k) in before.Select((b, k) => (b, k)).Concat(after.Select((b, k) => (b, k))))
+            {
+                float a = Dirs.AngleOf((int)b.cutDirection, 0f), w;
+                if (float.IsNaN(myA) || float.IsNaN(a)) w = 0.4f;
+                else
+                {
+                    float diff = Math.Abs(((a - myA) % 360f + 540f) % 360f - 180f);
+                    w = diff < 1f ? 1f : diff < 46f ? 0.6f : diff < 91f ? 0.25f : 0.1f;
+                }
+                w *= 1f / (1f + 0.25f * k);   // 越近越重
+                res.Add((b.lineIndex, (int)b.noteLineLayer, w));
+            }
+            return res;
+        }
+
+        /// <summary>和前後排列的差距 (格數): 方向相近的方塊平常放在哪, 離那裡多遠</summary>
+        static float PatternCost(List<(int x, int y, float w)> pat, int x, int y)
+        {
+            float sw = pat.Sum(p => p.w);
+            if (sw <= 0f) return 0f;
+            return pat.Sum(p => p.w * (float)Math.Sqrt((p.x - x) * (p.x - x) + (p.y - y) * (p.y - y))) / sw;
+        }
+
+        /// <summary>
+        /// 移到不擋視線的位置: 照前後各 7 個方塊的排列選最合的格子 (方向相近的方塊平常放哪), 移動越少越好.
+        /// 再照模型檢查: 不能多出復位, 手腕不能明顯更吃力.
+        /// </summary>
+        static Fix TryMove(EditorMap doc, Strain strain, Options o, RawNote n, out string why)
+        {
+            var pat = Pattern(doc, n);
+            var cands = new List<(int x, int y)>();
+            for (int x = 0; x < 4; x++)
+                for (int y = 0; y < 3; y++)
+                {
+                    if ((x == 1 || x == 2) && y == 1) continue;                       // 中間兩格本身
+                    if (Math.Abs(x - n.x) > 2 || Math.Abs(y - n.y) > 1) continue;    // 不要跳太遠
+                    bool cross = n.left ? x == 3 : x == 0;                            // 跨到另一手那一側: 排列裡本來就有才考慮
+                    if (cross && !pat.Any(p => p.x == x)) continue;
+                    cands.Add((x, y));
+                }
+
+            bool Occupied(int x, int y) =>
+                doc.map.notes.Concat(doc.map.bombs).Any(b => !ReferenceEquals(b, n.nd) && Math.Abs(b.time - n.time) < 0.03f &&
+                                                           b.lineIndex == x && (int)b.noteLineLayer == y);
+            float pf = n.time - 2.5f, pt = n.time + 2.5f;
+            var parityBase = new[] { true, false }.ToDictionary(h => h, h => Parity.Score(doc, h, o, pf, pt));
+            bool ParityOk() => new[] { true, false }.All(h =>
+            {
+                var s = Parity.Score(doc, h, o, pf, pt);
+                return s.count <= parityBase[h].count && s.cost <= parityBase[h].cost + 0.3f;
+            });
+            float Score()
+            {
+                float w = float.NegativeInfinity;
+                foreach (var kv in strain.Measure(n.time - 1f, n.time + 1f))
+                    if ((kv.Key.colorType == ColorType.ColorA) == n.left) w = Math.Max(w, kv.Value);
+                return w;
+            }
+
+            float baseScore = Score();
+            (int x, int y) best = default; float bestTotal = float.PositiveInfinity, bestScore = 0f; bool any = false, freeAny = false;
+            foreach (var c in cands)
+            {
+                if (Occupied(c.x, c.y)) continue;
+                freeAny = true;
+                float pc = PatternCost(pat, c.x, c.y);
+                float move = Math.Abs(c.x - n.x) + Math.Abs(c.y - n.y);
+                if (pc + 0.3f * move >= bestTotal) continue;   // 排列已經比不上, 不用跑模型
+                Move(n, c.x, c.y);
+                bool ok = ParityOk();
+                float sc = ok ? Score() : float.PositiveInfinity;
+                Move(n, n.x, n.y);
+                if (!ok) continue;
+                if (sc > Math.Max(baseScore, 0f) + MinGain) continue;   // 手腕明顯更吃力就不選
+                any = true;
+                // 排列 (格數) 為主, 移動距離其次, 吃力每 10° 算一格
+                float total = pc + 0.3f * move + Math.Max(0f, sc - Math.Max(baseScore, 0f)) / 10f;
+                if (total < bestTotal - 1e-3f) { bestTotal = total; bestScore = sc; best = c; }
+            }
+            if (!any)
+            {
+                why = !freeAny ? "旁邊的位置都有東西, 不自動改" : "移開都會造成復位或讓手腕更吃力, 不自動改";
+                return null;
+            }
+            var f = new Fix { kind = IssueKind.Vision };
+            f.moves.Add((n, best.x, best.y));
+            Move(n, best.x, best.y);
+            string what = $"從 {Cell(n.x, n.y)} 移到 {Cell(best.x, best.y)}";
+            f.reason = $"{Hand(n.left)}{what} (照前後各 {PatternNotes} 個方塊的排列), 不多出復位, 手腕最吃力的地方 {Fmt(baseScore)} -> {Fmt(bestScore)}";
+            why = null;
+            return f;
+        }
 
         // ---------------- 模型 ----------------
 

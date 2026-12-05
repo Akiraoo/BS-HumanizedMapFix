@@ -3,7 +3,7 @@ using System.Linq;
 
 namespace MapFix
 {
-    enum IssueKind { Reset, Strain }
+    enum IssueKind { Reset, Strain, Vision }
 
     /// <summary>一個偵測到的問題 (修不修得了都列出來)</summary>
     sealed class Issue
@@ -23,10 +23,21 @@ namespace MapFix
         public int id;
         public IssueKind kind;
         public List<(RawNote note, int from, int to)> changes = new List<(RawNote, int, int)>();
+        public List<(RawNote note, int x, int y)> moves = new List<(RawNote, int, int)>();   // 移到新的位置
         public List<Stroke> strokes = new List<Stroke>();   // 改到的刀 (畫圖示用)
         public string reason;
-        public float time => changes.Min(c => c.note.time);
-        public bool left => changes[0].note.left;
+        public IEnumerable<RawNote> notes => changes.Select(c => c.note).Concat(moves.Select(m => m.note)).Distinct();
+        public float time => notes.Min(n => n.time);
+        public bool left => notes.First().left;
+
+        /// <summary>套用後這個方塊的位置和方向</summary>
+        public (int x, int y, int d) After(RawNote n)
+        {
+            int d = n.d, x = n.x, y = n.y;
+            foreach (var c in changes) if (c.note == n) d = c.to;
+            foreach (var m in moves) if (m.note == n) { x = m.x; y = m.y; }
+            return (x, y, d);
+        }
     }
 
     sealed class Result
@@ -36,6 +47,6 @@ namespace MapFix
         public List<string> log = new List<string>();
         public List<Issue> issues = new List<Issue>();
         public List<Fix> fixes = new List<Fix>();
-        public int resetsBefore, resetsAfter, strainBefore, strainAfter;
+        public int resetsBefore, resetsAfter, strainBefore, strainAfter, visionBefore, visionAfter;
     }
 }

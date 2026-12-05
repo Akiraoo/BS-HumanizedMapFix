@@ -31,7 +31,7 @@ namespace MapFix
         {
             SceneManager.sceneLoaded += (s, m) => { if (s.buildIndex != EditorScene && s.buildIndex != 4) Clear(); };
             LoadedDifficultySelectController.LoadedDifficultyChangedEvent += Clear;
-            ExtensionButtons.AddButton(Icon(), "Humanized MapFix: 復位 / 手腕吃力", Open);
+            ExtensionButtons.AddButton(Icon(), "Humanized MapFix: 復位 / 手腕吃力 / 擋視線", Open);
         }
 
         static void Clear() { result = null; page = 0; ClearIcons(); }
@@ -59,7 +59,7 @@ namespace MapFix
                 .OnClick(() => { d.Close(); ShowSettings(); });
             if (result == null)
             {
-                d.AddComponent<TextComponent>().WithInitialValue("用 BotPlay 的人體模型檢查這個難度的復位和手腕吃力。");
+                d.AddComponent<TextComponent>().WithInitialValue("用 BotPlay 的人體模型檢查這個難度的復位、手腕吃力和擋視線。");
                 d.AddComponent<TextComponent>().WithInitialValue("只用身體的部分 (手腕可動範圍、揮刀動作), 個人習慣不算進去。");
                 d.AddComponent<TextComponent>().WithInitialValue("分析大約要幾秒, 期間編輯器會暫停。");
                 d.AddFooterButton(null, "關閉");
@@ -70,7 +70,7 @@ namespace MapFix
 
             var r = result;
             d.AddComponent<TextComponent>().WithInitialValue(
-                $"復位 {r.resetsBefore} 個 (修完剩 {r.resetsAfter})　吃力的刀 {r.strainBefore} 個 (修完剩 {r.strainAfter})");
+                $"復位 {r.resetsBefore} (修完剩 {r.resetsAfter})　吃力 {r.strainBefore} (剩 {r.strainAfter})　擋視線 {r.visionBefore} (剩 {r.visionAfter})");
             if (r.issues.Count == 0)
                 d.AddComponent<TextComponent>().WithInitialValue("沒有找到問題。");
 
@@ -129,24 +129,22 @@ namespace MapFix
         static void ShowIssue(Issue i)
         {
             Jump(i);
-            var d = PersistentUI.Instance.CreateNewDialogBox().WithTitle(i.kind == IssueKind.Reset ? "復位" : "手腕吃力");
+            var d = PersistentUI.Instance.CreateNewDialogBox().WithTitle(i.kind == IssueKind.Reset ? "復位" : i.kind == IssueKind.Strain ? "手腕吃力" : "擋視線");
             d.AddComponent<TextComponent>().WithInitialValue($"{Time(i.note)}　{i.detail}");
             var doc = result?.doc;
             if (i.fix != null && doc != null)
             {
                 d.AddComponent<TextComponent>().WithInitialValue("建議: " + i.fix.reason);
                 var strokes = i.strokes.Concat(i.fix.strokes).ToList();
-                var to = new Dictionary<RawNote, int>();
-                foreach (var c in i.fix.changes) to[c.note] = c.to;
                 d.AddComponent<TextComponent>().WithInitialValue("現在");
-                AddImage(d, NoteIcons.Draw(doc, strokes, n => n.d));
+                AddImage(d, NoteIcons.Draw(doc, strokes, n => (n.x, n.y, n.d)));
                 d.AddComponent<TextComponent>().WithInitialValue("修正後");
-                AddImage(d, NoteIcons.Draw(doc, strokes, n => to.TryGetValue(n, out int v) ? v : n.d));
+                AddImage(d, NoteIcons.Draw(doc, strokes, i.fix.After));
             }
             else
             {
                 d.AddComponent<TextComponent>().WithInitialValue("不自動修正: " + (i.note2 ?? "沒有更好的方向"));
-                if (doc != null) AddImage(d, NoteIcons.Draw(doc, i.strokes, n => n.d));
+                if (doc != null) AddImage(d, NoteIcons.Draw(doc, i.strokes, n => (n.x, n.y, n.d)));
             }
             d.AddFooterButton(ShowMain, "返回列表");
             d.AddFooterButton(null, "關閉 (看譜面)");
@@ -162,7 +160,7 @@ namespace MapFix
 
         static Texture2D RowIcon(Issue i)
         {
-            if (!rowIcons.TryGetValue(i, out var t) || t == null) rowIcons[i] = t = NoteIcons.Draw(result.doc, i.strokes, n => n.d);
+            if (!rowIcons.TryGetValue(i, out var t) || t == null) rowIcons[i] = t = NoteIcons.Draw(result.doc, i.strokes, n => (n.x, n.y, n.d));
             return t;
         }
 
@@ -218,7 +216,7 @@ namespace MapFix
         static string Label(Issue i)
         {
             string tag = i.fix != null ? "[可修]" : "[提示]";
-            string kind = i.kind == IssueKind.Reset ? "復位" : "吃力";
+            string kind = i.kind == IssueKind.Reset ? "復位" : i.kind == IssueKind.Strain ? "吃力" : "擋視線";
             return $"{tag} {Time(i.note)} {kind}: {i.detail}";
         }
 
@@ -238,7 +236,7 @@ namespace MapFix
 
             var notes = new List<RawNote> { i.note };
             if (i.prev != null) notes.Add(i.prev);
-            if (i.fix != null) notes.AddRange(i.fix.changes.Select(c => c.note));
+            if (i.fix != null) notes.AddRange(i.fix.notes);
             var col = BeatmapObjectContainerCollection.GetCollectionForType(ObjectType.Note);
             SelectionController.DeselectAll(false);
             foreach (var n in notes.Distinct())
@@ -251,8 +249,8 @@ namespace MapFix
         static void Apply(List<Fix> fixes, string what)
         {
             var col = BeatmapObjectContainerCollection.GetCollectionForType(ObjectType.Note);
-            var changes = fixes.SelectMany(f => f.changes).ToList();
-            if (changes.Any(c => !col.ContainsObject(c.note.src) || c.note.src.CutDirection != c.from))
+            var notes = fixes.SelectMany(f => f.notes).Distinct().ToList();
+            if (notes.Any(n => !col.ContainsObject(n.src) || n.src.CutDirection != n.srcD || n.src.PosX != n.x || n.src.PosY != n.y))
             {
                 PersistentUI.Instance.DisplayMessage("譜面在分析之後改過了, 請重新分析", PersistentUI.DisplayMessageType.Bottom);
                 result = null; ClearIcons();
@@ -261,19 +259,23 @@ namespace MapFix
 
             var original = new List<BaseObject>();
             var edited = new List<BaseObject>();
-            foreach (var g in changes.GroupBy(c => c.note.src))
+            foreach (var n in notes)
             {
-                var e = BeatmapFactory.Clone(g.Key);
-                e.CutDirection = g.Last().to;
+                var e = BeatmapFactory.Clone(n.src);
+                foreach (var f in fixes.Where(f => f.notes.Contains(n)))
+                {
+                    var (x, y, dd) = f.After(n);
+                    e.PosX = x; e.PosY = y; e.CutDirection = dd;
+                }
                 e.WriteCustom();
-                original.Add(g.Key);
+                original.Add(n.src);
                 edited.Add(e);
             }
             SelectionController.DeselectAll(false);
             BeatmapActionContainer.AddAction(new BeatmapObjectModifiedCollectionAction(edited, original, "Humanized MapFix: " + what), true);
 
             var atsc = UnityEngine.Object.FindObjectOfType<AudioTimeSyncController>();
-            if (atsc != null && fixes.Count == 1) atsc.MoveToJsonTime(changes.Min(c => c.note.beat));
+            if (atsc != null && fixes.Count == 1) atsc.MoveToJsonTime(notes.Min(n => n.beat));
             result = null; ClearIcons();   // 物件已經換成新的, 下次開啟時重新分析
             PersistentUI.Instance.DisplayMessage($"已{what}, 改了 {edited.Count} 個方塊 (Ctrl+Z 還原)", PersistentUI.DisplayMessageType.Bottom);
         }
@@ -283,8 +285,8 @@ namespace MapFix
         {
             var col = BeatmapObjectContainerCollection.GetCollectionForType(ObjectType.Note);
             if (col == null) return false;
-            var notes = r.issues.SelectMany(i => new[] { i.note, i.prev }).Concat(r.fixes.SelectMany(f => f.changes.Select(c => c.note)));
-            return notes.Where(n => n != null).All(n => col.ContainsObject(n.src) && n.src.CutDirection == n.srcD);
+            var notes = r.issues.SelectMany(i => new[] { i.note, i.prev }).Concat(r.fixes.SelectMany(f => f.notes));
+            return notes.Where(n => n != null).All(n => col.ContainsObject(n.src) && n.src.CutDirection == n.srcD && n.src.PosX == n.x && n.src.PosY == n.y);
         }
 
         // ---------------- 分析 ----------------

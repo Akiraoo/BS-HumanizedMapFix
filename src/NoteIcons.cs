@@ -17,8 +17,8 @@ namespace MapFix
 
         public static float Aspect(Texture2D t) => (float)t.width / t.height;
 
-        /// <summary>依時間順序畫出幾刀. dirOf: 每個方塊要畫的方向 (改前 / 改後)</summary>
-        public static Texture2D Draw(EditorMap doc, IEnumerable<Stroke> strokes, Func<RawNote, int> dirOf)
+        /// <summary>依時間順序畫出幾刀. state: 每個方塊要畫的位置和方向 (改前 / 改後)</summary>
+        public static Texture2D Draw(EditorMap doc, IEnumerable<Stroke> strokes, Func<RawNote, (int x, int y, int d)> state)
         {
             var list = strokes.Distinct().OrderBy(s => s.t0).Take(8).ToList();
             int n = Math.Max(1, list.Count);
@@ -36,8 +36,8 @@ namespace MapFix
                         px[y * w + ox + x] = (x % Cell == 0 || y % Cell == 0 || x == GridW - 1 || y == GridH - 1) ? Line : Bg;
                 // 另一手同時間的方塊 (半透明), 再畫這一刀
                 foreach (var o in doc.notes.Where(o => o.left != st.left && Math.Abs(o.time - st.t0) < 0.03f))
-                    Note(px, w, ox, o, dirOf(o), true);
-                foreach (var nt in st.notes) Note(px, w, ox, nt, dirOf(nt), false);
+                    Note(px, w, ox, o, state(o), true);
+                foreach (var nt in st.notes) Note(px, w, ox, nt, state(nt), false);
                 // 兩格之間的小箭頭 (時間順序)
                 if (f + 1 < list.Count)
                     for (int k = 0; k < 4; k++)
@@ -51,11 +51,11 @@ namespace MapFix
             return tex;
         }
 
-        static void Note(Color32[] px, int w, int ox, RawNote n, int d, bool dim)
+        static void Note(Color32[] px, int w, int ox, RawNote n, (int x, int y, int d) s0, bool dim)
         {
             Color32 c = n.left ? Red : Blue;
             if (dim) c = new Color32((byte)(c.r * 0.45f + 52 * 0.55f), (byte)(c.g * 0.45f + 52 * 0.55f), (byte)(c.b * 0.45f + 56 * 0.55f), 255);
-            int x0 = ox + 1 + n.x * Cell + 2, y0 = 1 + n.y * Cell + 2, s = Cell - 4;
+            int d = s0.d, x0 = ox + 1 + s0.x * Cell + 2, y0 = 1 + s0.y * Cell + 2, s = Cell - 4;
             for (int y = 0; y < s; y++)
                 for (int x = 0; x < s; x++) px[(y0 + y) * w + x0 + x] = c;
 
