@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MapFix</RootNamespace>
+    <AssemblyName>HumanizedMapFix</AssemblyName>
+    <Version>0.1.0</Version>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <!-- BotPlay 的遊戲外編譯: 遊戲型別用 GameShim, Unity 用 ChroMapper 自己的 UnityEngine -->
+    <DefineConstants>$(DefineConstants);BOTPLAY_STANDALONE</DefineConstants>
+    <BotPlayDir Condition="'$(BotPlayDir)' == ''">..\BS-BotPlay-Humanized</BotPlayDir>
+    <ChroMapperDir Condition="'$(ChroMapperDir)' == ''">D:\chromapper</ChroMapperDir>
+    <Managed>$(ChroMapperDir)\ChroMapper_Data\Managed</Managed>
+    <!-- tools/ 底下是另外的專案 (訓練工具) -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tools/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <!-- 直接編譯 BotPlay 的原始碼: 模型格式、揮刀規劃、人體模型, 結果和遊戲內一致 -->
+  <ItemGroup>
+    <Compile Include="$(BotPlayDir)\Core\BotPlayModel.cs;$(BotPlayDir)\Core\ApModelFile.cs;$(BotPlayDir)\Core\OfficialKey.cs;$(BotPlayDir)\Core\MiniGzip.cs" LinkBase="BotPlay\Core" />
+    <Compile Include="$(BotPlayDir)\MotionGenerator.cs;$(BotPlayDir)\NoteSwingPlanner.cs;$(BotPlayDir)\PoseCalculator.cs;$(BotPlayDir)\HumanModel.cs;$(BotPlayDir)\SwingTemplates.cs;$(BotPlayDir)\RollOffsets.cs;$(BotPlayDir)\ArmTemplates.cs;$(BotPlayDir)\BotPlayMath.cs;$(BotPlayDir)\CutScorer.cs" LinkBase="BotPlay" />
+    <Compile Include="$(BotPlayDir)\tools\ApModelTool\Standalone\GameShim.cs" LinkBase="BotPlay" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Main"><HintPath>$(Managed)\Main.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Plugins"><HintPath>$(Managed)\Plugins.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(Managed)\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(Managed)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(Managed)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.TextMeshPro"><HintPath>$(Managed)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(Managed)\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- 內建的人體模型 (只有身體的部分, 見 model/README.md) -->
+  <ItemGroup>
+    <EmbeddedResource Include="model\default.mfmodel" LogicalName="HumanizedMapFix.default.mfmodel" />
+  </ItemGroup>
+
+  <!-- 建置完直接裝進 ChroMapper -->
+  <Target Name="Install" AfterTargets="Build" Condition="Exists('$(ChroMapperDir)\Plugins')">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ChroMapperDir)\Plugins" />
+  </Target>
+
+</Project>

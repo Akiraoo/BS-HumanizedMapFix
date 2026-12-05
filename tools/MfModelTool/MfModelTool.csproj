@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MapFix</RootNamespace>
+    <AssemblyName>MfModelTool</AssemblyName>
+    <Version>0.1.0</Version>
+    <BotPlayDir Condition="'$(BotPlayDir)' == ''">..\..\..\BS-BotPlay-Humanized</BotPlayDir>
+  </PropertyGroup>
+
+  <!-- BotPlay 的訓練器 (讀 BeatLeader 回放 -> 模型), 和遊戲內是同一份程式 -->
+  <ItemGroup>
+    <Compile Include="$(BotPlayDir)\Core\*.cs" LinkBase="BotPlay\Core" />
+    <Compile Include="..\..\src\MfModelFile.cs" LinkBase="MapFix" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+</Project>
